@@ -108,6 +108,12 @@
     .frase { animation: aparece 1.2s ease both; }
     @keyframes aparece { from { opacity: 0; } to { opacity: 1; } }
   }
+  #lista { max-height: 52vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px; }
+  .msg { max-width: 85%; padding: 10px 14px; border-radius: 14px; background: var(--noche-2); border: 1px solid #3a3366; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .msg.mio { align-self: flex-end; background: #2d2660; border-color: var(--lila); }
+  .msg small { display: block; color: var(--suave); font-size: 0.8rem; }
+  #nombre { width: 100%; margin-bottom: 14px; }
+  #enviar-form { display: flex; gap: 10px; margin-top: 14px; }
 </style>
 </head>
 <body>
@@ -130,8 +136,13 @@
   <!-- Cuadro compartido -->
   <section id="nota-vista" class="oculto">
     <h1>Nuestro rincón</h1>
-    <label for="nota">Escribe lo que quieras. Lo verá la otra persona.</label>
-    <textarea id="nota" spellcheck="true"></textarea>
+    <label for="nombre">Tu nombre</label>
+    <input type="text" id="nombre" maxlength="30" autocomplete="off">
+    <div id="lista" aria-live="polite"></div>
+    <form id="enviar-form" autocomplete="off">
+      <input type="text" id="texto" maxlength="2000" aria-label="Mensaje" placeholder="Escribe un mensaje">
+      <button type="submit">Enviar</button>
+    </form>
     <p class="estado" id="estado" aria-live="polite"></p>
     <button class="salir" id="salir" type="button">Salir</button>
   </section>
@@ -139,126 +150,130 @@
 </main>
 
 <script>
-  // ====== CONFIGURACIÓN ======
-  // URL de tu Worker de Cloudflare terminada en /nota
-  // Ejemplo: "https://rincon.tuusuario.workers.dev/nota"
-  const API = "https://rincon.vilaudairon30.workers.dev/nota";
-  // ===========================
+  // Pega aquí el código que genera preparar.html
+  const CFG = "MG4Y9dlRKLIntpphF5IfvA==.GknwKlp4NpVsFMkPaORKCZzONq5SjpkFYKoqUEiQ4njkujO/O5rry2V/wVNtc8HEe+y7ODv9MuC9ahayMI2NUpbiY1lwWUFQkf+VFqazB29Q9ZBK21qoYO0QpelOzRON1mKA2x3W5cQQgOUfvQJNnMRZogmKvODe4xB3u+7zbEVYffLvUrQ9dK0dijl0hYhhpqO/WdUj8W6pubFzZG+pgPmMaxZGSU0WJL0UShqWbhCp+0jK5tMjnHow5s8D+O2o/A==";
 
   const $ = (id) => document.getElementById(id);
-  const loginVista = $("login-vista"), notaVista = $("nota-vista");
-  const nota = $("nota"), estado = $("estado");
-
-  // "Fantasía", "fantasia" y "FANTASIA" se tratan igual
-  function normalizar(s) {
-    return s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const loginVista = $("login-vista"), chatVista = $("nota-vista"), lista = $("lista"), estado = $("estado");
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const b64 = (u) => { let s = ""; u.forEach(c => s += String.fromCharCode(c)); return btoa(s); };
+  const unb64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const normalizar = (s) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  async function derivar(clave, salt) {
+    const base = await crypto.subtle.importKey("raw", enc.encode(clave), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 250000, hash: "SHA-256" },
+      base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+  async function cifrar(k, texto) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, enc.encode(texto)));
+    const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+    return b64(out);
+  }
+  async function descifrar(k, s) {
+    const d = unb64(s);
+    return dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: d.slice(0, 12) }, k, d.slice(12)));
   }
 
-  let clave = "";
-  const cab = (extra) => Object.assign({ "X-Clave": encodeURIComponent(clave) }, extra || {});
+  let key = null, cfg = null, sondeo = null, total = -1, ultimo = "", primera = true;
+  const cache = new Map();
+  const url = () => "https://api.github.com/repos/" + cfg.o + "/" + cfg.r + "/contents/" + cfg.f;
+  const cab = (accept, extra) => Object.assign({ Authorization: "Bearer " + cfg.t, Accept: accept }, extra || {});
+  const RAW = "application/vnd.github.raw+json", JS = "application/vnd.github+json";
+
+  async function entrar(claveNorm) {
+    const [s, c] = CFG.split(".");
+    const k = await derivar(claveNorm, unb64(s));
+    cfg = JSON.parse(await descifrar(k, c)); // falla si la contraseña es incorrecta
+    key = k;
+    try { sessionStorage.setItem("k", claveNorm); } catch (_) {}
+    loginVista.classList.add("oculto"); chatVista.classList.remove("oculto");
+    $("clave").value = "";
+    try { $("nombre").value = localStorage.getItem("nombre") || ""; } catch (_) {}
+    primera = true; total = -1;
+    cargar(); clearInterval(sondeo); sondeo = setInterval(cargar, 6000);
+  }
 
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = $("login-error");
-    if (API.startsWith("PEGA_")) { err.textContent = "Falta configurar la URL del servidor en index.html."; return; }
+    if (CFG.startsWith("PEGA_")) { err.textContent = "Falta configurar CFG en index.html."; return; }
     err.textContent = "Comprobando…";
-    clave = normalizar($("clave").value);
-    try {
-      const r = await fetch(API, { headers: cab(), cache: "no-store" });
-      if (r.status === 401) {
-        err.textContent = "Contraseña incorrecta. Intenta de nuevo.";
-        $("clave").select(); clave = ""; return;
-      }
-      if (r.status === 429) {
-        err.textContent = "Demasiados intentos. Espera unos 15 minutos."; clave = ""; return;
-      }
-      if (!r.ok) throw new Error(r.status);
-      const d = await r.json();
-      try { sessionStorage.setItem("k", clave); } catch (_) {}
-      err.textContent = "";
-      abrir(d.texto || "");
-    } catch (_) {
-      err.textContent = "No se pudo conectar con el servidor. Revisa tu conexión.";
-      clave = "";
-    }
+    try { await entrar(normalizar($("clave").value)); err.textContent = ""; }
+    catch (_) { err.textContent = "Contraseña incorrecta. Intenta de nuevo."; $("clave").select(); }
   });
 
-  $("salir").addEventListener("click", salirSesion);
-
-  function salirSesion() {
+  function salir() {
     try { sessionStorage.removeItem("k"); } catch (_) {}
-    clave = "";
-    clearInterval(sondeo);
-    notaVista.classList.add("oculto");
-    loginVista.classList.remove("oculto");
+    clearInterval(sondeo); key = null; cfg = null;
+    chatVista.classList.add("oculto"); loginVista.classList.remove("oculto");
   }
+  $("salir").addEventListener("click", salir);
 
-  // ----- Cuadro compartido -----
-  let ultimoRemoto = "";
-  let sucio = false;
-  let temporizador = null, sondeo = null;
-
-  function abrir(texto) {
-    loginVista.classList.add("oculto");
-    notaVista.classList.remove("oculto");
-    $("clave").value = "";
-    if (texto !== undefined) { nota.value = texto; ultimoRemoto = texto; sucio = false; }
-    else cargar();
-    clearInterval(sondeo);
-    sondeo = setInterval(cargar, 5000);
-  }
+  $("nombre").addEventListener("input", () => {
+    try { localStorage.setItem("nombre", $("nombre").value.trim()); } catch (_) {}
+    total = -1; cargar();
+  });
 
   async function cargar() {
-    if (document.hidden) return;
+    if (document.hidden || !cfg) return;
     try {
-      const r = await fetch(API, { headers: cab(), cache: "no-store" });
-      if (r.status === 401 || r.status === 429) { salirSesion(); return; }
+      const r = await fetch(url(), { headers: cab(RAW), cache: "no-cache" });
+      if (r.status === 404) { await pintar([]); return; }
+      if (r.status === 401 || r.status === 403) { estado.textContent = "No se pudo leer: el acceso guardado no es válido."; return; }
       if (!r.ok) throw new Error(r.status);
-      const texto = ((await r.json()).texto) || "";
-      if (texto !== ultimoRemoto && !sucio) {
-        const enfocado = document.activeElement === nota;
-        const pos = nota.selectionStart;
-        nota.value = texto;
-        if (enfocado) nota.setSelectionRange(pos, pos);
-      }
-      ultimoRemoto = texto;
+      await pintar(await r.json());
       if (estado.textContent.startsWith("No se pudo")) estado.textContent = "";
-    } catch (_) {
-      estado.textContent = "No se pudo conectar. Reintentando…";
-    }
+    } catch (_) { estado.textContent = "No se pudo conectar. Reintentando…"; }
   }
 
-  async function guardar() {
-    const texto = nota.value;
-    try {
-      const r = await fetch(API, {
-        method: "PUT",
-        headers: cab({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ texto })
-      });
-      if (r.status === 401 || r.status === 429) { salirSesion(); return; }
-      if (!r.ok) throw new Error(r.status);
-      ultimoRemoto = texto;
-      sucio = nota.value !== texto;
-      estado.textContent = "Guardado";
-    } catch (_) {
-      estado.textContent = "No se pudo guardar. Reintentando…";
-      temporizador = setTimeout(guardar, 3000);
+  async function pintar(arr) {
+    if (arr.length === total && arr[arr.length - 1] === ultimo) return;
+    const abajo = primera || lista.scrollHeight - lista.scrollTop - lista.clientHeight < 60;
+    total = arr.length; ultimo = arr[arr.length - 1]; primera = false;
+    const yo = $("nombre").value.trim(), frag = document.createDocumentFragment();
+    for (const s of arr) {
+      let m = cache.get(s);
+      if (!m) {
+        try { m = JSON.parse(await descifrar(key, s)); } catch (_) { m = { n: "?", m: "(mensaje ilegible)", t: 0 }; }
+        cache.set(s, m);
+      }
+      const d = document.createElement("div"); d.className = "msg" + (m.n === yo ? " mio" : "");
+      const sm = document.createElement("small");
+      sm.textContent = m.n + (m.t ? ", " + new Date(m.t).toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+      d.append(sm, document.createTextNode(m.m)); frag.append(d);
     }
+    lista.replaceChildren(frag);
+    if (abajo) lista.scrollTop = lista.scrollHeight;
   }
 
-  nota.addEventListener("input", () => {
-    sucio = true;
-    estado.textContent = "Guardando…";
-    clearTimeout(temporizador);
-    temporizador = setTimeout(guardar, 900);
+  $("enviar-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const texto = $("texto").value.trim(), n = $("nombre").value.trim();
+    if (!texto) return;
+    if (!n) { estado.textContent = "Escribe tu nombre arriba para enviar."; $("nombre").focus(); return; }
+    estado.textContent = "Enviando…";
+    const item = await cifrar(key, JSON.stringify({ n, m: texto, t: Date.now() }));
+    for (let i = 0; i < 5; i++) {
+      try {
+        const g = await fetch(url(), { headers: cab(JS), cache: "no-store" });
+        let arr = [], sha;
+        if (g.status === 200) {
+          const d = await g.json(); sha = d.sha;
+          arr = d.content ? JSON.parse(atob(d.content.replace(/\n/g, ""))) : await (await fetch(url(), { headers: cab(RAW), cache: "no-store" })).json();
+        } else if (g.status !== 404) throw new Error(g.status);
+        arr.push(item);
+        const p = await fetch(url(), { method: "PUT", headers: cab(JS, { "Content-Type": "application/json" }),
+          body: JSON.stringify({ message: "mensaje", content: btoa(JSON.stringify(arr)), sha }) });
+        if (p.ok) { $("texto").value = ""; estado.textContent = ""; total = -1; cargar(); return; }
+        if (p.status === 409 || p.status === 422) continue; // alguien envió a la vez: reintentar
+        throw new Error(p.status);
+      } catch (_) { await new Promise(r => setTimeout(r, 600)); }
+    }
+    estado.textContent = "No se pudo enviar. Intenta de nuevo.";
   });
 
-  // Recuperar la sesión al recargar la pestaña
-  try {
-    const k = sessionStorage.getItem("k");
-    if (k && !API.startsWith("PEGA_")) { clave = k; abrir(); }
-  } catch (_) {}
+  try { const k = sessionStorage.getItem("k"); if (k && !CFG.startsWith("PEGA_")) entrar(k).catch(salir); } catch (_) {}
 </script>
 </body>
 </html>
