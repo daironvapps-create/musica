@@ -124,7 +124,7 @@
       </div>
       <p class="error" id="login-error" role="alert"></p>
     </form>
-    <p class="frase">La contraseña es la canción de Sebastián Yatra que cantase</p>
+    <p class="frase">La contraseña es la canción de Sebastián Yatra que cantate</p>
   </section>
 
   <!-- Cuadro compartido -->
@@ -202,7 +202,18 @@
     if (!configurado()) { err.textContent = "Falta configurar Firebase en index.html."; return; }
     err.textContent = "Comprobando…";
     try {
-      await iniciarSesion(normalizar($("clave").value));
+      // Prueba la contraseña normalizada (fantasia) y también tal como se escribió (Fantasía)
+      const crudo = $("clave").value.trim();
+      const candidatas = [...new Set([normalizar(crudo), crudo])];
+      let ultimo = null;
+      for (const c of candidatas) {
+        try { await iniciarSesion(c); ultimo = null; break; }
+        catch (e) {
+          if (/INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD|EMAIL_NOT_FOUND/.test(String(e.message))) ultimo = e;
+          else throw e;
+        }
+      }
+      if (ultimo) throw ultimo;
       err.textContent = "";
       abrir();
     } catch (e) {
