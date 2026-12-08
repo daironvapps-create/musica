@@ -177,8 +177,9 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: EMAIL, password: clave, returnSecureToken: true })
     });
-    if (!r.ok) throw new Error("login");
-    guardarSesion(await r.json(), false);
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((d.error && d.error.message) || "login");
+    guardarSesion(d, false);
   }
 
   async function obtenerToken() {
@@ -204,9 +205,14 @@
       await iniciarSesion(normalizar($("clave").value));
       err.textContent = "";
       abrir();
-    } catch (_) {
-      err.textContent = "Contraseña incorrecta. Intenta de nuevo.";
-      $("clave").select();
+    } catch (e) {
+      const m = String(e.message);
+      if (/INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD|EMAIL_NOT_FOUND/.test(m)) {
+        err.textContent = "Contraseña incorrecta. Intenta de nuevo.";
+        $("clave").select();
+      } else {
+        err.textContent = "Error de configuración: " + m;
+      }
     }
   });
 
